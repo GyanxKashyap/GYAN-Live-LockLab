@@ -47,10 +47,10 @@ struct LockSetup: View {
             }.disabled(video.busy)
             if let message = video.message { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             Divider()
-            Text("Test the lock screen").font(.title2.bold())
-            Text("1. In Wallpaper, choose \(target). Keep Show on all Spaces off and note your current picture.")
+            Text("One-time setup per display").font(.title2.bold())
+            Text("1. In Wallpaper, choose \(target) or an external display. Note your current picture.")
             Text("2. Select GYAN LockLab in the main wallpaper gallery. Screen Saver → Custom only sets the idle effect.")
-            Text("3. Press ⌃⌘Q and check for motion behind the clock on that display. Restore your previous picture in Wallpaper to undo.")
+            Text("3. Repeat for each monitor. After setup, use Choose Video here to update them all. Press ⌃⌘Q to test.")
             Text("This changes the system background underneath GYAN Live. Anyone near your locked Mac can see the video. Quitting LockLab leaves the selection in place.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {

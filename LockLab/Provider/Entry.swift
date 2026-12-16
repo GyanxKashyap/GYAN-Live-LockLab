@@ -26,6 +26,18 @@ final class GWNativeExtension: NSObject, AppExtension {
 struct GWExtensionDiagnostics {
     @MainActor static func main() {
         let args = CommandLine.arguments
+        if args.contains("--refresh-probe") {
+            _ = GWLoadRuntime()
+            _ = NSApplication.shared
+            do {
+                try GWRefreshProbe.run()
+                printJSON(["automaticRefresh": true, "surfaces": 3, "systemWallpaperModified": false])
+                exit(0)
+            } catch {
+                printJSON(["automaticRefresh": false, "reason": error.localizedDescription])
+                exit(1)
+            }
+        }
         if args.contains("--runtime-probe") {
             let loaded = GWLoadRuntime()
             let names = ["WallpaperIDXPC", "WallpaperCreationRequestXPC", "WallpaperRemoteContextXPC", "WallpaperSnapshotXPC", "WallpaperSettingsViewModelsXPC"]
@@ -75,7 +87,7 @@ struct GWExtensionDiagnostics {
                 }
                 let surface = try GWVideoSurface(config: config, video: url, request: GWRequest(ProbeRequest()))
                 var started = false
-                let cleanup = GWInstallDiagnosticSurface(surface, request: GWRequest(ProbeRequest())) { started = $0 }
+                let cleanup = GWInstallDiagnosticSurface(surface, request: GWRequest(ProbeRequest()), directory: args[index + 1] == "--demo" ? GWConfiguration.directory : directory) { started = $0 }
                 defer { cleanup() }
                 let deadline = Date().addingTimeInterval(7)
                 while Date() < deadline && (!started || surface.frameCount < 8 || surface.sampledSignatures.count < 2) {
@@ -158,7 +170,7 @@ struct GWExtensionDiagnostics {
                 exit(1)
             }
         }
-        fputs("Diagnostic helper requires --runtime-probe, --validate-staged-config or --isolated-video-probe\n", stderr)
+        fputs("Diagnostic helper requires --refresh-probe, --runtime-probe, --validate-staged-config or --isolated-video-probe\n", stderr)
         exit(2)
     }
     private static func printJSON(_ value: [String: Any]) {

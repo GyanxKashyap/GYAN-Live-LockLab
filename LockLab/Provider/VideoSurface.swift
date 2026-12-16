@@ -4,6 +4,60 @@ import CoreImage
 import CoreMedia
 import QuartzCore
 
+/// A replacement decodes independently until it has a frame ready to display.
+@MainActor
+private final class GWMovie {
+    let config: GWConfiguration
+    let url: URL
+    let player = AVQueuePlayer()
+    private var looper: AVPlayerLooper?
+    private var output: AVPlayerItemVideoOutput?
+    private weak var outputItem: AVPlayerItem?
+    var orientation = CGAffineTransform.identity
+    var deadline: CFTimeInterval = 0
+
+    init(_ config: GWConfiguration, _ url: URL) {
+        self.config = config
+        self.url = url
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        player.isMuted = true
+        player.volume = 0
+        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+    }
+
+    func nextFrame() -> CVPixelBuffer? {
+        guard let item = player.currentItem else { return nil }
+        if outputItem !== item {
+            detachOutput()
+            let reader = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int]()
+            ])
+            item.add(reader)
+            output = reader
+            outputItem = item
+        }
+        guard let output else { return nil }
+        let time = output.itemTime(forHostTime: CACurrentMediaTime())
+        guard output.hasNewPixelBuffer(forItemTime: time) else { return nil }
+        return output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
+    }
+
+    func detachOutput() {
+        if let output, let outputItem { outputItem.remove(output) }
+        output = nil
+        outputItem = nil
+    }
+
+    func stop() {
+        player.pause()
+        detachOutput()
+        looper?.disableLooping()
+        looper = nil
+        player.removeAllItems()
+    }
+}
+
 /// One player/output/display-layer per host surface. Frames stay in memory; no capture files.
 /// Remote-context sample-buffer composition follows the system wallpaper pipeline rather
 /// than creating an NSWindow in the desktop or login session.
@@ -14,13 +68,11 @@ final class GWVideoSurface {
     let layer = AVSampleBufferDisplayLayer()
     private let backing = CALayer()
     private let imageContext = CIContext(options: [.cacheIntermediates: false])
-    private let video: URL
-    private(set) var player: AVQueuePlayer
-    let assetID: UUID
-    private var template: AVPlayerItem
-    private var looper: AVPlayerLooper?
-    private var output: AVPlayerItemVideoOutput?
-    private weak var outputItem: AVPlayerItem?
+    private var current: GWMovie
+    private var replacement: GWMovie?
+    var player: AVQueuePlayer { current.player }
+    var assetID: UUID { current.config.assetID }
+    var requestedID: UUID { replacement?.config.assetID ?? assetID }
     private var timer: Timer?
     private var startup: ((Bool) -> Void)?
     private var deadline = Date.distantPast
@@ -36,7 +88,7 @@ final class GWVideoSurface {
     private var lastFrameTime = CACurrentMediaTime()
     private var recoveryAttempts = 0
     private var sleepObservers = [NSObjectProtocol]()
-    private var orientation = CGAffineTransform.identity
+    private var orientation: CGAffineTransform { current.orientation }
 
     init(config: GWConfiguration, video: URL, request: GWRequest) throws {
         guard CAContext.responds(to: NSSelectorFromString("remoteContext")) else { throw GWError(20, "Remote CAContext is unavailable") }
@@ -44,13 +96,7 @@ final class GWVideoSurface {
         let raw = options.isEmpty ? CAContext.remoteContext() : CAContext.remoteContext(withOptions: options)
         guard let remote = raw as? CAContext, remote.contextId != 0 else { throw GWError(21, "Could not create wallpaper remote context") }
         context = remote
-        assetID = config.assetID
-        self.video = video
-        template = AVPlayerItem(url: video)
-        player = AVQueuePlayer()
-        player.preventsDisplaySleepDuringVideoPlayback = false
-        player.isMuted = true
-        player.volume = 0
+        current = GWMovie(config, video)
         wantsPlayback = request.shouldPlay
         pendingFrameCheck = wantsPlayback ? (request.mode ?? "unknown", frameCount) : nil
         guard GWUseRemoteVideoComposition(layer) else { throw GWError(22, "Remote video composition SPI is unsupported") }
@@ -64,7 +110,6 @@ final class GWVideoSurface {
         root.addSublayer(layer)
         context.layer = root
         CATransaction.flush()
-        looper = AVPlayerLooper(player: player, templateItem: template)
         applyGeometry()
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
             sleepObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -86,35 +131,66 @@ final class GWVideoSurface {
         lastFrameTime = CACurrentMediaTime()
         // A frozen desktop still needs its first real frame. Pause immediately after it lands.
         player.play()
+        if playing, let replacement { startReplacement(replacement) }
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         if let timer { RunLoop.main.add(timer, forMode: .common) }
-        Task { [weak self] in
-            guard let self, let track = try? await self.template.asset.loadTracks(withMediaType: .video).first,
-                  let transform = try? await track.load(.preferredTransform), !self.stopped else { return }
-            self.orientation = transform
-            self.applyGeometry()
+        loadOrientation(for: current)
+    }
+
+    private func loadOrientation(for movie: GWMovie) {
+        let asset = AVURLAsset(url: movie.url)
+        Task { [weak self, weak movie] in
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+                  let transform = try? await track.load(.preferredTransform),
+                  let self, let movie, !self.stopped else { return }
+            movie.orientation = transform
+            if self.current === movie { self.applyGeometry() }
         }
+    }
+
+    func select(_ config: GWConfiguration, video: URL) {
+        guard !stopped, requestedID != config.assetID else { return }
+        replacement?.stop()
+        replacement = nil
+        guard config.assetID != assetID else { return }
+        let movie = GWMovie(config, video)
+        replacement = movie
+        loadOrientation(for: movie)
+        if playing { startReplacement(movie) }
+    }
+
+    private func startReplacement(_ movie: GWMovie) {
+        movie.deadline = CACurrentMediaTime() + 8
+        movie.player.play()
     }
 
     private func tick() {
         guard !stopped else { return }
-        if let item = player.currentItem {
-            if outputItem !== item {
-                if let old = outputItem, let output { old.remove(output) }
-                let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int]()])
-                item.add(output)
-                self.output = output
-                outputItem = item
+        if playing, let movie = replacement {
+            if let frame = movie.nextFrame(), enqueue(frame) {
+                current.stop()
+                current = movie
+                replacement = nil
+                backing.contents = nil
+                let fit = movie.config.gravity == "fit"
+                layer.videoGravity = fit ? .resizeAspect : .resizeAspectFill
+                backing.contentsGravity = fit ? .resizeAspect : .resizeAspectFill
+                applyGeometry()
+                sampledSignatures.removeAll()
+                pendingFrameCheck = ("refresh", frameCount)
+                recordFrame(frame)
+                GWLog("video refreshed context=\(context.contextId)")
+                return
             }
-            if let output {
-                let time = output.itemTime(forHostTime: CACurrentMediaTime())
-                if output.hasNewPixelBuffer(forItemTime: time), let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
-                    present(buffer)
-                }
+            if CACurrentMediaTime() > movie.deadline {
+                movie.stop()
+                replacement = nil
+                GWLog("replacement timed out, keeping previous video context=\(context.contextId)")
             }
         }
+        if let frame = current.nextFrame(), enqueue(frame) { recordFrame(frame) }
         if startup != nil && Date() > deadline {
             let callback = startup; startup = nil
             callback?(false)
@@ -154,8 +230,7 @@ final class GWVideoSurface {
         return true
     }
 
-    private func present(_ buffer: CVPixelBuffer) {
-        guard enqueue(buffer) else { return }
+    private func recordFrame(_ buffer: CVPixelBuffer) {
         lastBuffer = buffer
         lastFrameTime = CACurrentMediaTime()
         recoveryAttempts = 0
@@ -209,7 +284,8 @@ final class GWVideoSurface {
                 lastFrameTime = CACurrentMediaTime()
                 recoveryAttempts = 0
                 restorePresentation()
-                detachOutput()
+                current.detachOutput()
+                if let replacement { startReplacement(replacement) }
                 if player.currentItem == nil || player.status == .failed { rebuildPlayer() }
             }
             player.play()
@@ -220,6 +296,7 @@ final class GWVideoSurface {
                 if let timer { RunLoop.main.add(timer, forMode: .common) }
             }
         } else if startup == nil {
+            replacement?.player.pause()
             if pausing || backing.contents == nil { holdLastFrame() }
             player.pause(); timer?.invalidate(); timer = nil
         }
@@ -241,21 +318,12 @@ final class GWVideoSurface {
         CATransaction.flush()
     }
 
-    private func detachOutput() {
-        if let output, let outputItem { outputItem.remove(output) }
-        output = nil; outputItem = nil
-    }
-
     private func rebuildPlayer() {
-        player.pause()
-        detachOutput()
-        looper?.disableLooping()
-        player.removeAllItems()
-        template = AVPlayerItem(url: video)
-        player = AVQueuePlayer()
-        player.preventsDisplaySleepDuringVideoPlayback = false
-        player.isMuted = true; player.volume = 0
-        looper = AVPlayerLooper(player: player, templateItem: template)
+        current.stop()
+        let movie = GWMovie(current.config, current.url)
+        movie.orientation = current.orientation
+        current = movie
+        loadOrientation(for: movie)
     }
 
     private func applyGeometry() {
@@ -278,10 +346,9 @@ final class GWVideoSurface {
         sleepObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         sleepObservers.removeAll()
         timer?.invalidate(); timer = nil
-        player.pause()
-        detachOutput()
-        looper?.disableLooping(); looper = nil
-        player.removeAllItems()
+        replacement?.stop()
+        replacement = nil
+        current.stop()
         layer.sampleBufferRenderer.flush(removingDisplayedImage: true)
         layer.removeFromSuperlayer()
         context.layer = nil

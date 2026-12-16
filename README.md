@@ -30,6 +30,7 @@ make run
 2. In **System Settings → Wallpaper**, select the display and note its current picture. Leave **Show on all Spaces** off for a single-Space test.
 3. Select **GYAN LockLab** in the **main wallpaper gallery**. The Screen Saver picker alone only sets the idle effect.
 4. Press **Control–Command–Q** and look for motion behind the clock. Repeat the wallpaper selection for each additional display. They share the same video.
+5. For future changes, open **Lock Screen Setup → Choose Video** from the LockLab menu. All configured displays update automatically. Inactive displays pick up the latest choice when they resume.
 
 **To undo**, restore the previous picture on each display and any screen saver you changed. Quitting the app leaves the system selection in place. Choose **Reset to Demo** to remove the saved custom video copy.
 

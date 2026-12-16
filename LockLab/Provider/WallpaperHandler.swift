@@ -9,10 +9,67 @@ import QuartzCore
 private struct GWBox<T>: @unchecked Sendable { let value: T }
 
 @MainActor
-private final class GWSurfaces {
+final class GWSurfaces {
     static let shared = GWSurfaces()
     private var values: [String: GWVideoSurface] = [:]
     private var owners: [String: UUID] = [:]
+    private let directory: URL
+    private var watcher: DispatchSourceFileSystemObject?
+    private var fallback: Timer?
+
+    init(directory: URL = GWConfiguration.directory) {
+        self.directory = directory
+    }
+
+    // The host atomically renames config.json. Watch its parent so replacing
+    // the file and resetting to the bundled demo both reach every display.
+    private func startWatching() {
+        guard watcher == nil, !values.isEmpty else { return }
+        let fd = open(directory.path, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            // On a fresh install the demo can run before the staging folder exists.
+            if fallback == nil {
+                fallback = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refresh() }
+                }
+            }
+            return
+        }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .delete, .rename, .revoke], queue: .main)
+        source.setCancelHandler { close(fd) }
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let event = self.watcher?.data else { return }
+                if !event.intersection([.rename, .delete, .revoke]).isEmpty {
+                    self.stopWatching()
+                }
+                self.refresh()
+            }
+        }
+        watcher = source
+        source.resume()
+        fallback?.invalidate()
+        fallback = nil
+        GWLog("watching lock video selection")
+    }
+
+    private func stopWatching() {
+        watcher?.cancel()
+        watcher = nil
+        fallback?.invalidate()
+        fallback = nil
+    }
+
+    private func refresh() {
+        guard !values.isEmpty else { return }
+        startWatching()
+        guard let (config, url) = try? GWConfiguration.load(directory: directory) else { return }
+        for surface in values.values where surface.requestedID != config.assetID {
+            surface.select(config, video: url)
+        }
+    }
+
     func key(_ id: Any?) -> String {
         if let uuid = Self.uuid(in: id) { return uuid.uuidString }
         return String(describing: id ?? "default")
@@ -29,6 +86,7 @@ private final class GWSurfaces {
         guard owner == nil || owners[key] == owner else { return }
         owners[key] = nil
         values.removeValue(forKey: key)?.stop()
+        if values.isEmpty { stopWatching() }
     }
     func claim(_ key: String, owner: UUID) { owners[key] = owner }
     func release(owner: UUID) {
@@ -36,14 +94,19 @@ private final class GWSurfaces {
         keys.forEach { remove($0, owner: owner) }
     }
     func removeAll() {
+        stopWatching()
         let old = values
         values.removeAll()
         owners.removeAll()
         old.values.forEach { $0.stop() }
     }
-    func setSleeping(_ value: Bool) { values.values.forEach { $0.setSleeping(value) } }
+    func setSleeping(_ value: Bool) {
+        if !value { refresh() }
+        values.values.forEach { $0.setSleeping(value) }
+    }
     func update(_ key: String, request: GWRequest) {
         guard let surface = values[key] else { return }
+        refresh()
         surface.update(request)
     }
     func get(_ key: String) -> GWVideoSurface? { values[key] }
@@ -57,6 +120,8 @@ private final class GWSurfaces {
                  request: GWRequest, completion: @escaping (Bool) -> Void) {
         set(surface, key: key)
         claim(key, owner: owner)
+        // Subscribe before rereading to cover a save racing the initial load.
+        refresh()
         surface.start { success in
             guard success, self.get(key) === surface else {
                 GWLog("native wallpaper startup failed context=\(surface.context.contextId) ready=\(success) current=\(self.get(key) === surface)")
@@ -71,10 +136,10 @@ private final class GWSurfaces {
 
 #if GW_DIAGNOSTIC_ENTRY
 @MainActor
-func GWInstallDiagnosticSurface(_ surface: GWVideoSurface, request: GWRequest,
+func GWInstallDiagnosticSurface(_ surface: GWVideoSurface, request: GWRequest, directory: URL,
                                 completion: @escaping (Bool) -> Void) -> () -> Void {
     let key = UUID().uuidString
-    let registry = GWSurfaces.shared
+    let registry = GWSurfaces(directory: directory)
     registry.install(surface, key: key, owner: UUID(), request: request, completion: completion)
     return { registry.remove(key) }
 }

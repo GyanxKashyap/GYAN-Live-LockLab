@@ -8,7 +8,14 @@ Experimental build for Apple silicon with a minimum target of macOS 26. Verified
 2. In System Settings → Wallpaper, select the target display at the top, such as Built-in Retina Display. Leave Show on all Spaces off for a single-screen test. Note the original image and screen saver.
 3. Scroll to GYAN LockLab in the main wallpaper gallery and select its tile. This replaces the system wallpaper underneath GYAN Live for that display and Space. Choosing only Screen Saver → Custom sets the idle effect. On this Mac a manual lock kept the desktop image when only the screen saver was selected.
 4. Press Control–Command–Q and check for motion behind the clock on the selected screen. Check again after waking. For additional monitors, repeat steps 2–4 for each one. The pre-login screen after reboot is outside this experiment.
-5. To undo, reselect the previous picture on that display. Restore any screen saver you changed separately. If the video is stale after an update, choose the old picture on the target display, wait at least 10 seconds, then select GYAN LockLab again. macOS may reuse the old session if you switch back immediately. Quitting the app leaves the macOS selection active. To uninstall, switch back, reset the demo, quit LockLab and remove only GYAN Live LockLab.app.
+5. After setup, open **Lock Screen Setup → Choose Video** in LockLab. Saving a movie or resetting to Dusk updates every display already using LockLab. A paused display catches up when it becomes active. The separate GYAN Live desktop picker has its own selection.
+6. To undo, reselect the previous picture on that display. Restore any screen saver you changed separately. Quitting the app leaves the macOS selection active. To uninstall, switch back, reset the demo, quit LockLab and remove only GYAN Live LockLab.app.
+
+## Automatic refresh
+
+The provider watches the user’s staging folder for changes to the selection file. A save atomically replaces that file. The provider validates the choice and starts a muted replacement player for each active display. Each display switches when the first frame is available and keeps its macOS wallpaper context. Repeated choices discard unfinished replacements. The extension also checks the latest selection on host updates and wake.
+
+Run \`make diagnose\` to exercise three sandboxed players with generated media, including a portrait surface, a paused player, rapid saves and reset. For a visual check, choose two different movies in succession and lock after each change.
 
 ## Isolation
 

@@ -126,7 +126,7 @@ final class LockVideo {
                 try await store.save(url, gravity: gravity.rawValue)
                 selectedURL = store.current()
                 custom = true
-                message = "Video ready. Select GYAN LockLab in Wallpaper settings again to refresh."
+                message = "Saved. Displays using GYAN LockLab update automatically."
             } catch {
                 message = "Couldn’t save this video. Try a local MP4 or MOV. " + error.localizedDescription
             }
@@ -139,7 +139,7 @@ final class LockVideo {
             try store.reset()
             selectedURL = nil
             custom = false
-            message = "Demo restored. Reselect GYAN LockLab in Wallpaper settings to refresh."
+            message = "Dusk restored. Displays using GYAN LockLab update automatically."
         } catch { message = error.localizedDescription }
     }
 

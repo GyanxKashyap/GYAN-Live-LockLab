@@ -1,0 +1,44 @@
+# Xcode
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+DerivedData/
+.build/
+build/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+.swiftpm/
+Package.resolved
+# macOS
+.DS_Store
+
+# Local analysis, build shortcut, credentials and signing material
+/graphify-out/
+/build
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.provisionprofile
+*.dmg
+*.app/
+
+/LockLab/out/
+
+# Local experiments, user media and editor state
+.vscode/
+*.appex/
+*.bundle/
+*.mp4
+*.m4v
+*.mov
+*.log
+*.pem
+*.cer
+*.zip
